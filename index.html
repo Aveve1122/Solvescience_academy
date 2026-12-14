@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!DOCTYPE html><!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -549,10 +549,20 @@ input::placeholder,textarea::placeholder{color:#5f7590}
   WhatsApp
 </a>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 /* ============================================================
    0. CONFIG & SMALL HELPERS
    ============================================================ */
+// Browser configuration: use only the Supabase publishable key here.
+// Never put a service_role/secret key in this file.
+const SUPABASE_URL = 'https://xsgggcxlgmzdzmkvycqw.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_GjVILUee0Vvp6nDgk9nzPA_PF3IoSCp';
+const supabaseClient = window.supabase?.createClient(
+  SUPABASE_URL,
+  SUPABASE_PUBLISHABLE_KEY
+);
+
 const WA_LINK = 'https://wa.me/2348060373604';
 const WA_DISPLAY = '0806 037 3604';
 const waLink = (text) => WA_LINK + (text ? '?text=' + encodeURIComponent(text) : '');
@@ -982,24 +992,31 @@ function renderRegister() {
   $('#regForm').addEventListener('submit', onSubmitRegistration);
 }
 
-function onSubmitRegistration(e) {
+async function onSubmitRegistration(e) {
   e.preventDefault();
-  const form = e.target;
+  const form = e.currentTarget;
   const msg = $('#regMsg');
+  const submitButton = form.querySelector('button[type="submit"]');
   const showMsg = (text, type) => {
     msg.textContent = text;
     msg.className = 'msg show ' + type;
   };
 
+  if (!supabaseClient) {
+    showMsg('The registration service could not start. Please refresh the page and try again.', 'err');
+    return;
+  }
+
   const data = {
-    name: form.name.value.trim(),
-    email: form.email.value.trim(),
-    phone: form.phone.value.trim(),
-    state: form.state.value,
+    name: form.elements.namedItem('name').value.trim(),
+    email: form.elements.namedItem('email').value.trim(),
+    phone: form.elements.namedItem('phone').value.trim(),
+    state: form.elements.namedItem('state').value,
     exams: $$('input[name="exam"]:checked', form).map(i => i.value),
     subjects: $$('input[name="subject"]:checked', form).map(i => i.value),
-    start: form.start.value,
-    source: form.source.value,
+    start: form.elements.namedItem('start').value,
+    source: form.elements.namedItem('source').value,
+    consent: $('#consent').checked,
     registeredAt: new Date().toISOString()
   };
 
@@ -1010,12 +1027,73 @@ function onSubmitRegistration(e) {
   if (!data.state) return showMsg('Please select your state.', 'err');
   if (data.exams.length === 0) return showMsg('Please select at least one exam.', 'err');
   if (data.subjects.length === 0) return showMsg('Please select at least one subject.', 'err');
-  if (!$('#consent').checked) return showMsg('Please tick the consent box so we can contact you.', 'err');
+  if (!data.consent) return showMsg('Please tick the consent box so we can contact you.', 'err');
 
-  store.set('ssa_profile', data);
-  showMsg('Registration successful! Redirecting to your dashboard…', 'ok');
+  // Prevent double submissions while the database request is in progress.
+  submitButton.disabled = true;
+  submitButton.textContent = 'Submitting registration…';
+  msg.className = 'msg';
+  msg.textContent = '';
 
-  setTimeout(() => { location.hash = '#/dashboard'; }, 900);
+  // Match the existing public.students table column names.
+  const studentRow = {
+    name: data.name,
+    email: data.email,
+    phone: data.phone,
+    state: data.state,
+    exams: data.exams,
+    subjects: data.subjects,
+    start: data.start,
+    source: data.source,
+    consent: data.consent,
+    registered_at: data.registeredAt
+  };
+
+  try {
+    const { error } = await supabaseClient
+      .from('students')
+      .insert([studentRow]);
+
+    if (error) {
+      console.error('SolveScience registration insert failed:', error);
+      const message = error.code === '42501'
+        ? 'Registration was blocked by the database security policy. Please contact the academy.'
+        : error.code === '23505'
+          ? 'This registration may already exist. Please contact the academy if you need help.'
+          : 'We could not save your registration. Please check your connection and try again.';
+      showMsg(message, 'err');
+      return;
+    }
+
+    // Keep the existing same-device dashboard working, but only after
+    // Supabase confirms the insert request succeeded.
+    const profile = {
+      name: data.name,
+      email: data.email,
+      phone: data.phone,
+      state: data.state,
+      exams: data.exams,
+      subjects: data.subjects,
+      start: data.start,
+      source: data.source,
+      consent: data.consent,
+      registeredAt: data.registeredAt
+    };
+    store.set('ssa_profile', profile);
+
+    showMsg('Registration saved successfully. Redirecting to your dashboard…', 'ok');
+    submitButton.textContent = 'Registration saved';
+
+    setTimeout(() => { location.hash = '#/dashboard'; }, 900);
+  } catch (err) {
+    console.error('SolveScience registration connection error:', err);
+    showMsg('Unable to connect to the registration service. Check your internet connection and try again.', 'err');
+  } finally {
+    if (submitButton.isConnected && submitButton.textContent !== 'Registration saved') {
+      submitButton.disabled = false;
+      submitButton.textContent = 'Complete Registration';
+    }
+  }
 }
 
 /* ============================================================
